@@ -1,7 +1,6 @@
 <script setup lang="ts">
 import { nextTick, ref } from 'vue'
 import {
-  AudioLines,
   BookOpen,
   Moon,
   PanelLeftOpen,
@@ -9,6 +8,7 @@ import {
   Trash2,
   Upload,
 } from 'lucide-vue-next'
+import BrandLogo from '@/components/BrandLogo.vue'
 import { useDocumentStore } from '@/stores/document'
 import { usePlayerStore } from '@/stores/player'
 import { useWorkspaceStore } from '@/stores/workspace'
@@ -70,11 +70,7 @@ function handleClear() {
         <PanelLeftOpen class="w-4 h-4" />
       </button>
       <div class="flex items-center gap-gutter-sm min-w-0">
-        <div
-          class="w-6 h-6 rounded bg-light-primary-container dark:bg-dark-primary-container flex items-center justify-center text-light-on-primary-container dark:text-dark-on-primary-container shrink-0"
-        >
-          <AudioLines class="w-3.5 h-3.5" />
-        </div>
+        <BrandLogo class="w-6 h-6 shrink-0" />
         <input
           v-if="isRenaming"
           ref="titleInputRef"

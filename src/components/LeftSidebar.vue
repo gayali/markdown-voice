@@ -1,7 +1,6 @@
 <script setup lang="ts">
 import {
   ArrowUpRight,
-  AudioLines,
   Bookmark,
   FilePlus,
   Github,
@@ -10,6 +9,7 @@ import {
   Trash2,
   Upload,
 } from 'lucide-vue-next'
+import BrandLogo from '@/components/BrandLogo.vue'
 import { useDocumentStore } from '@/stores/document'
 import { usePlayerStore } from '@/stores/player'
 import { useWorkspaceStore } from '@/stores/workspace'
@@ -59,11 +59,7 @@ function progressTextClass(variant: 'primary' | 'secondary' | 'success') {
       <!-- Brand Header -->
       <div class="flex items-center justify-between gap-gutter-sm px-gutter-xs pt-gutter-xs">
         <div class="flex items-center gap-gutter-sm">
-          <div
-            class="w-7 h-7 rounded bg-light-primary-container dark:bg-dark-primary-container flex items-center justify-center text-light-on-primary-container dark:text-dark-on-primary-container shrink-0"
-          >
-            <AudioLines class="w-4 h-4" />
-          </div>
+          <BrandLogo class="w-7 h-7 shrink-0" />
           <span
             class="font-headline text-title-md text-light-on-surface dark:text-dark-on-surface tracking-tight"
           >
