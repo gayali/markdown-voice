@@ -10,6 +10,16 @@ Paste a document, upload or drag-and-drop a `.md` file, pick a voice, and press 
 
 ---
 
+## VS Code Extension
+
+Read Markdown files and selections aloud directly from the VS Code sidebar with live edit sync and active-line highlighting.
+
+![Markdown Voice VS Code Extension](public/mvoice_demo.gif)
+
+Install from the [VS Code Marketplace](https://marketplace.visualstudio.com/items?itemName=gayali.markdown-voice).
+
+---
+
 ## Features
 
 - **Two Speech Engines**
