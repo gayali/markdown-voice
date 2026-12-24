@@ -2,7 +2,7 @@
   "name": "markdown-voice",
   "displayName": "Markdown Voice",
   "description": "Read Markdown files and selections aloud from the VS Code sidebar using local AI voices or browser speech.",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "publisher": "gayali",
   "icon": "resources/icon.png",
   "engines": {
@@ -10,7 +10,8 @@
   },
   "repository": {
     "type": "git",
-    "url": "https://github.com/gayali/markdown-voice"
+    "url": "https://github.com/gayali/markdown-voice",
+    "directory": "extensions/vscode"
   },
   "categories": [
     "Other"

@@ -8,7 +8,7 @@ Live web app: [mvoice.gauravgayali.com](https://mvoice.gauravgayali.com) · Sour
 
 ## Preview
 
-![Markdown Voice in VS Code](resources/preview.jpg)
+![Markdown Voice in VS Code](https://raw.githubusercontent.com/gayali/markdown-voice/main/extensions/vscode/resources/preview.gif)
 
 ---
 
