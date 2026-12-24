@@ -2,7 +2,7 @@
 
 ### In-Memory Markdown Speech
 
-Live demo: [mvoice.gauravgayali.com](https://mvoice.gauravgayali.com)
+Live demo: [mvoice.gauravgayali.com](https://mvoice.gauravgayali.com) · VS Code Extension: [Markdown Voice on Marketplace](https://marketplace.visualstudio.com/items?itemName=gayali.markdown-voice)
 
 Turn technical Markdown into natural speech directly inside your browser — no backend server, no account, and no document uploads.
 
