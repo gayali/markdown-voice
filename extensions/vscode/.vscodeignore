@@ -5,3 +5,4 @@ vite.config.ts
 media/wasm/ort-wasm-simd-threaded.wasm
 media/wasm/ort-wasm.wasm
 media/wasm/*.jsep.wasm
+resources/demo.mp4

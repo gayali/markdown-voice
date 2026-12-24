@@ -22,11 +22,13 @@ export default defineConfig({
         if (existsSync(threadedWasm)) {
           rmSync(threadedWasm, { force: true })
         }
-        // Only ship single-threaded SIMD WASM to stay comfortably under the 50 MB VSIX limit
+        // Only ship single-threaded SIMD WASM to stay comfortably under the 50 MB VSIX limit.
+        // Skip overwriting files Vite already copied from public/wasm/ (avoids Windows copy locks).
         for (const file of ['ort-wasm-simd.wasm', 'piper_phonemize.wasm', 'piper_phonemize.data']) {
           const src = `${rootDir}/public/wasm/${file}`
-          if (existsSync(src)) {
-            copyFileSync(src, `${wasmOut}/${file}`)
+          const dest = `${wasmOut}/${file}`
+          if (existsSync(src) && !existsSync(dest)) {
+            copyFileSync(src, dest)
           }
         }
       },

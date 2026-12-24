@@ -27,8 +27,9 @@ export default defineConfig({
         }
         for (const file of ['ort-wasm-simd.wasm', 'piper_phonemize.wasm', 'piper_phonemize.data']) {
           const src = `${rootDir}/public/wasm/${file}`
-          if (existsSync(src)) {
-            copyFileSync(src, `${wasmOut}/${file}`)
+          const dest = `${wasmOut}/${file}`
+          if (existsSync(src) && !existsSync(dest)) {
+            copyFileSync(src, dest)
           }
         }
       },

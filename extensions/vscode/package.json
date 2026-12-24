@@ -4,6 +4,7 @@
   "description": "Read Markdown files and selections aloud from the VS Code sidebar using local AI voices or browser speech.",
   "version": "1.0.0",
   "publisher": "gayali",
+  "icon": "resources/icon.png",
   "engines": {
     "vscode": "^1.85.0"
   },
