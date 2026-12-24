@@ -1,14 +1,35 @@
-import {
-  HF_BASE,
-  PATH_MAP,
-  TtsSession,
-  remove as removeModel,
-  stored as storedModels,
-  type Progress,
-  type VoiceId,
-} from '@mintplex-labs/piper-tts-web'
+import type { InferenceSession } from 'onnxruntime-web'
+import { PIPER_HF_BASE as HF_BASE, PIPER_PATH_MAP as PATH_MAP } from './modelCatalog'
+
+type VoiceId = string
+interface Progress {
+  url: string
+  total: number
+  loaded: number
+}
+
+interface PiperModelConfig {
+  audio: { sample_rate: number }
+  espeak: { voice: string }
+  inference: {
+    noise_scale: number
+    length_scale: number
+    noise_w: number
+  }
+  phoneme_id_map: Record<string, number[]>
+  num_speakers: number
+}
+
+interface PiperRuntimeConfig {
+  wasmBaseUrl: string
+  numThreads: number
+  ortWasmBinary?: ArrayBuffer
+  phonemizeWasmBinary?: ArrayBuffer
+  phonemizeDataBinary?: ArrayBuffer
+}
 
 type WorkerRequest =
+  | { id: number; type: 'configure'; config: Partial<PiperRuntimeConfig> }
   | { id: number; type: 'init'; voiceId: VoiceId }
   | { id: number; type: 'prefetch'; voiceId: VoiceId }
   | { id: number; type: 'synthesize'; voiceId: VoiceId; text: string }
@@ -32,9 +53,43 @@ type WorkerResponse =
   | { id: number; type: 'remove_done'; voiceIds: string[] }
   | { id: number; type: 'error'; message: string }
 
-let session: TtsSession | null = null
+interface PhonemizeModule {
+  callMain: (args: string[]) => void
+}
+
+type CreatePhonemizeFn = (options: {
+  print: (data: string) => void
+  printErr: (message: string) => void
+  locateFile: (url: string) => string
+  wasmBinary?: ArrayBuffer
+  getPreloadedPackage?: (name: string, size: number) => ArrayBuffer | undefined
+}) => Promise<PhonemizeModule>
+
+function getDefaultWasmBaseUrl(): string {
+  try {
+    return new URL('/wasm/', self.location.href).href
+  } catch {
+    return '/wasm/'
+  }
+}
+
+let runtimeConfig: PiperRuntimeConfig = {
+  wasmBaseUrl: getDefaultWasmBaseUrl(),
+  numThreads: globalThis.crossOriginIsolated
+    ? Math.max(1, Math.min(4, navigator.hardwareConcurrency || 1))
+    : 1,
+}
+
+let ortModule: typeof import('onnxruntime-web') | null = null
+let ortSession: InferenceSession | null = null
+let modelConfig: PiperModelConfig | null = null
+let createPiperPhonemize: CreatePhonemizeFn | null = null
 let activeVoiceId: string | null = null
 let activeRequestId = 0
+
+function normalizeBaseUrl(url: string): string {
+  return url.endsWith('/') ? url : `${url}/`
+}
 
 function post(message: WorkerResponse, transfer?: Transferable[]) {
   if (transfer && transfer.length > 0) {
@@ -59,6 +114,68 @@ function forwardProgress(progress: Progress) {
     percent,
     label: isModelAsset ? 'Downloading…' : 'Loading…',
   })
+}
+
+function pcm2wav(buffer: Float32Array, numChannels: number, sampleRate: number): ArrayBuffer {
+  const bufferLength = buffer.length
+  const headerLength = 44
+  const view = new DataView(new ArrayBuffer(bufferLength * numChannels * 2 + headerLength))
+  view.setUint32(0, 1179011410, true) // RIFF
+  view.setUint32(4, view.buffer.byteLength - 8, true)
+  view.setUint32(8, 1163280727, true) // WAVE
+  view.setUint32(12, 544501094, true) // fmt
+  view.setUint32(16, 16, true)
+  view.setUint16(20, 1, true)
+  view.setUint16(22, numChannels, true)
+  view.setUint32(24, sampleRate, true)
+  view.setUint32(28, numChannels * 2 * sampleRate, true)
+  view.setUint16(32, numChannels * 2, true)
+  view.setUint16(34, 16, true)
+  view.setUint32(36, 1635017060, true) // data
+  view.setUint32(40, 2 * bufferLength, true)
+  let p = headerLength
+  for (let i = 0; i < bufferLength; i++) {
+    const v = buffer[i] ?? 0
+    if (v >= 1) view.setInt16(p, 32767, true)
+    else if (v <= -1) view.setInt16(p, -32768, true)
+    else view.setInt16(p, (v * 32768) | 0, true)
+    p += 2
+  }
+  return view.buffer
+}
+
+function splitIntoChunks(text: string, maxLength = 180): string[] {
+  const trimmed = text.trim()
+  if (!trimmed) return []
+  if (trimmed.length <= maxLength) return [trimmed]
+  const sentences = trimmed.match(/[^.!?…\n]+[.!?…]*\s*/g) ?? [trimmed]
+  const chunks: string[] = []
+  let current = ''
+  const pushCurrent = () => {
+    const c = current.trim()
+    if (c) chunks.push(c)
+    current = ''
+  }
+  for (const sentence of sentences) {
+    if ((current + sentence).length > maxLength) pushCurrent()
+    if (sentence.length > maxLength) {
+      let piece = ''
+      for (const word of sentence.split(/\s+/)) {
+        if ((piece + ' ' + word).trim().length > maxLength) {
+          const p = piece.trim()
+          if (p) chunks.push(p)
+          piece = word
+        } else {
+          piece = piece ? `${piece} ${word}` : word
+        }
+      }
+      current = piece
+    } else {
+      current += sentence
+    }
+  }
+  pushCurrent()
+  return chunks
 }
 
 async function cacheFileInOpfs(fileName: string, blob: Blob): Promise<void> {
@@ -91,6 +208,34 @@ async function removeFileFromOpfs(fileName: string): Promise<void> {
   }
 }
 
+async function listCachedVoices(): Promise<string[]> {
+  try {
+    const root = await navigator.storage.getDirectory()
+    const dir = await root.getDirectoryHandle('piper', { create: true })
+    const result: string[] = []
+    for await (const [name] of (dir as unknown as AsyncIterable<[string, FileSystemHandle]>)) {
+      if (name.endsWith('.onnx')) {
+        const key = name.split('.')[0]
+        if (key && key in PATH_MAP) result.push(key)
+      }
+    }
+    return result
+  } catch {
+    return []
+  }
+}
+
+async function removeCachedVoice(voiceId: VoiceId): Promise<void> {
+  const path = PATH_MAP[voiceId]
+  if (!path) return
+  const modelName = path.split('/').at(-1)
+  if (!modelName) return
+  await Promise.all([
+    removeFileFromOpfs(modelName),
+    removeFileFromOpfs(`${modelName}.json`),
+  ])
+}
+
 async function isCachedFileValid(fileName: string): Promise<boolean> {
   const file = await readFileFromOpfs(fileName)
   if (!file) return false
@@ -108,10 +253,6 @@ async function isCachedFileValid(fileName: string): Promise<boolean> {
   return file.size > 0
 }
 
-/**
- * Downloads model + config into OPFS, validates integrity, and awaits completion.
- * Self-heals corrupt entries (e.g. "Entry not found" text cached by piper-tts-web).
- */
 async function ensureVoiceCached(voiceId: VoiceId, reportProgress = false): Promise<void> {
   const path = PATH_MAP[voiceId]
   if (!path) {
@@ -126,14 +267,19 @@ async function ensureVoiceCached(voiceId: VoiceId, reportProgress = false): Prom
 
     await removeFileFromOpfs(fileName)
 
-    const res = await fetch(url)
+    let res: Response
+    try {
+      res = await fetch(url)
+    } catch (err) {
+      throw new Error(`Failed to fetch ${fileName}: ${err instanceof Error ? err.message : String(err)}`)
+    }
     if (!res.ok) {
       throw new Error(`Failed to fetch ${fileName} (${res.status})`)
     }
 
     if (fileName.endsWith('.onnx.json')) {
       const text = await res.text()
-      JSON.parse(text) // Throw before caching if response is not valid JSON
+      JSON.parse(text)
       await cacheFileInOpfs(fileName, new Blob([text], { type: 'application/json' }))
       continue
     }
@@ -163,12 +309,53 @@ async function ensureVoiceCached(voiceId: VoiceId, reportProgress = false): Prom
   }
 }
 
-async function ensureSession(requestId: number, voiceId: VoiceId): Promise<TtsSession> {
+let ortWasmBlobUrl: string | null = null
+
+async function ensureRuntimeLoaded(): Promise<void> {
+  if (!createPiperPhonemize) {
+    const mod = await import('@diffusionstudio/piper-wasm/build/piper_phonemize.js' as string)
+    createPiperPhonemize = (mod.default ?? mod.createPiperPhonemize) as CreatePhonemizeFn
+  }
+
+  if (!ortModule) {
+    const loaded = await import('onnxruntime-web/wasm')
+    ortModule = (loaded.default ?? loaded) as typeof import('onnxruntime-web')
+  }
+
+  if (ortModule.env?.wasm) {
+    const base = normalizeBaseUrl(runtimeConfig.wasmBaseUrl)
+    const threaded = runtimeConfig.numThreads > 1 && !runtimeConfig.ortWasmBinary
+    ortModule.env.wasm.numThreads = threaded ? runtimeConfig.numThreads : 1
+    ortModule.env.wasm.simd = true
+    ortModule.env.wasm.proxy = false
+    if (runtimeConfig.ortWasmBinary) {
+      if (!ortWasmBlobUrl) {
+        ortWasmBlobUrl = URL.createObjectURL(
+          new Blob([runtimeConfig.ortWasmBinary.slice(0)], { type: 'application/wasm' }),
+        )
+      }
+      ortModule.env.wasm.wasmPaths = {
+        'ort-wasm.wasm': ortWasmBlobUrl,
+        'ort-wasm-simd.wasm': ortWasmBlobUrl,
+        'ort-wasm-threaded.wasm': ortWasmBlobUrl,
+        'ort-wasm-simd-threaded.wasm': ortWasmBlobUrl,
+      }
+    } else {
+      ortModule.env.wasm.wasmPaths = {
+        'ort-wasm.wasm': `${base}ort-wasm-simd.wasm`,
+        'ort-wasm-simd.wasm': `${base}ort-wasm-simd.wasm`,
+        'ort-wasm-threaded.wasm': `${base}${threaded ? 'ort-wasm-simd-threaded.wasm' : 'ort-wasm-simd.wasm'}`,
+        'ort-wasm-simd-threaded.wasm': `${base}${threaded ? 'ort-wasm-simd-threaded.wasm' : 'ort-wasm-simd.wasm'}`,
+      }
+    }
+  }
+}
+
+async function ensureSession(requestId: number, voiceId: VoiceId): Promise<InferenceSession> {
   activeRequestId = requestId
 
-  if (session && activeVoiceId === voiceId && session.waitReady) {
-    await session.waitReady
-    return session
+  if (ortSession && modelConfig && activeVoiceId === voiceId) {
+    return ortSession
   }
 
   post({
@@ -181,21 +368,126 @@ async function ensureSession(requestId: number, voiceId: VoiceId): Promise<TtsSe
     label: 'Loading…',
   })
 
-  // Validate/heal OPFS cache before TtsSession parses the model JSON.
   await ensureVoiceCached(voiceId, true)
+  await ensureRuntimeLoaded()
 
-  // Reset piper-tts-web's static singleton so switching voices loads the new ONNX model.
-  if (activeVoiceId && activeVoiceId !== voiceId) {
-    TtsSession._instance = null
+  const path = PATH_MAP[voiceId]
+  const modelName = path?.split('/').at(-1)
+  if (!modelName || !ortModule) {
+    throw new Error(`Unable to load voice "${voiceId}"`)
   }
 
-  // Note: TtsSession.create() awaits constructor's internal init() without double-initializing.
-  session = await TtsSession.create({
-    voiceId,
-    progress: (p) => forwardProgress(p),
+  const configFile = await readFileFromOpfs(`${modelName}.json`)
+  const modelFile = await readFileFromOpfs(modelName)
+  if (!configFile || !modelFile) {
+    throw new Error(`Cached assets missing for "${voiceId}"`)
+  }
+
+  modelConfig = JSON.parse(await configFile.text()) as PiperModelConfig
+  ortSession = await ortModule.InferenceSession.create(await modelFile.arrayBuffer(), {
+    executionProviders: ['wasm'],
   })
   activeVoiceId = voiceId
-  return session
+  return ortSession
+}
+
+async function predictChunk(text: string): Promise<Float32Array> {
+  if (!createPiperPhonemize || !ortModule || !ortSession || !modelConfig) {
+    throw new Error('Piper runtime not initialized.')
+  }
+
+  const base = normalizeBaseUrl(runtimeConfig.wasmBaseUrl)
+  const input = JSON.stringify([{ text: text.trim() }])
+
+  const phonemeIds = await new Promise<number[]>((resolve, reject) => {
+    void createPiperPhonemize!({
+      print: (data) => {
+        try {
+          resolve((JSON.parse(data) as { phoneme_ids: number[] }).phoneme_ids)
+        } catch (err) {
+          reject(err)
+        }
+      },
+      printErr: (message) => {
+        if (message && message.toLowerCase().includes('error')) {
+          reject(new Error(message))
+        }
+      },
+      locateFile: (url) => {
+        if (url.endsWith('.wasm')) return `${base}piper_phonemize.wasm`
+        if (url.endsWith('.data')) return `${base}piper_phonemize.data`
+        return url
+      },
+      ...(runtimeConfig.phonemizeWasmBinary
+        ? { wasmBinary: runtimeConfig.phonemizeWasmBinary.slice(0) }
+        : {}),
+      ...(runtimeConfig.phonemizeDataBinary
+        ? {
+            getPreloadedPackage: (name: string) =>
+              name.endsWith('.data') ? runtimeConfig.phonemizeDataBinary!.slice(0) : undefined,
+          }
+        : {}),
+    })
+      .then((module) => {
+        module.callMain([
+          '-l',
+          modelConfig!.espeak.voice,
+          '--input',
+          input,
+          '--espeak_data',
+          '/espeak-ng-data',
+        ])
+      })
+      .catch(reject)
+  })
+
+  const speakerId = 0
+  const { noise_scale, length_scale, noise_w } = modelConfig.inference
+  const feeds: Record<string, import('onnxruntime-web').Tensor> = {
+    input: new ortModule.Tensor(
+      'int64',
+      BigInt64Array.from(phonemeIds.map((id) => BigInt(id))),
+      [1, phonemeIds.length],
+    ),
+    input_lengths: new ortModule.Tensor('int64', BigInt64Array.from([BigInt(phonemeIds.length)]), [
+      1,
+    ]),
+    scales: new ortModule.Tensor('float32', Float32Array.from([noise_scale, length_scale, noise_w]), [
+      3,
+    ]),
+  }
+
+  if (modelConfig.num_speakers > 1) {
+    feeds.sid = new ortModule.Tensor('int64', BigInt64Array.from([BigInt(speakerId)]), [1])
+  }
+
+  const output = await ortSession.run(feeds)
+  const audioTensor = output.output
+  if (!audioTensor) {
+    throw new Error('ONNX session returned no audio output.')
+  }
+  return audioTensor.data as Float32Array
+}
+
+async function synthesizeText(text: string): Promise<ArrayBuffer> {
+  const chunks = splitIntoChunks(text)
+  if (chunks.length === 0) throw new Error('No text to synthesize.')
+
+  const pcms: Float32Array[] = []
+  for (const chunk of chunks) {
+    pcms.push(await predictChunk(chunk))
+  }
+
+  const totalLength = pcms.reduce((sum, pcm) => sum + pcm.length, 0)
+  const merged = new Float32Array(totalLength)
+  let offset = 0
+  for (const pcm of pcms) {
+    merged.set(pcm, offset)
+    offset += pcm.length
+  }
+
+  const sampleRate = modelConfig?.audio.sample_rate ?? 22050
+  return pcm2wav(merged, 1, sampleRate)
 }
 
 self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
@@ -203,20 +495,35 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
 
   try {
     switch (msg.type) {
+      case 'configure': {
+        runtimeConfig = {
+          wasmBaseUrl: msg.config.wasmBaseUrl
+            ? normalizeBaseUrl(msg.config.wasmBaseUrl)
+            : runtimeConfig.wasmBaseUrl,
+          numThreads:
+            typeof msg.config.numThreads === 'number' && msg.config.numThreads >= 1
+              ? Math.floor(msg.config.numThreads)
+              : runtimeConfig.numThreads,
+          ortWasmBinary: msg.config.ortWasmBinary ?? runtimeConfig.ortWasmBinary,
+          phonemizeWasmBinary: msg.config.phonemizeWasmBinary ?? runtimeConfig.phonemizeWasmBinary,
+          phonemizeDataBinary: msg.config.phonemizeDataBinary ?? runtimeConfig.phonemizeDataBinary,
+        }
+        break
+      }
       case 'init': {
         await ensureSession(msg.id, msg.voiceId)
-        const cachedVoices = await storedModels().catch(() => [])
+        const cachedVoices = await listCachedVoices()
         post({ id: msg.id, type: 'init_done', voiceId: msg.voiceId, cachedVoices })
         break
       }
       case 'prefetch': {
         await ensureVoiceCached(msg.voiceId)
-        const cachedVoices = await storedModels().catch(() => [])
+        const cachedVoices = await listCachedVoices()
         post({ id: msg.id, type: 'prefetch_done', voiceId: msg.voiceId, cachedVoices })
         break
       }
       case 'synthesize': {
-        const activeSession = await ensureSession(msg.id, msg.voiceId)
+        await ensureSession(msg.id, msg.voiceId)
         post({
           id: msg.id,
           type: 'progress',
@@ -226,31 +533,31 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
           percent: 60,
           label: 'Synthesizing…',
         })
-        const blob = await activeSession.predict(msg.text)
-        const buffer = await blob.arrayBuffer()
+        const buffer = await synthesizeText(msg.text)
         post(
           {
             id: msg.id,
             type: 'synthesize_done',
             buffer,
-            mimeType: blob.type || 'audio/wav',
+            mimeType: 'audio/wav',
           },
           [buffer],
         )
         break
       }
       case 'stored': {
-        const voiceIds = await storedModels().catch(() => [])
+        const voiceIds = await listCachedVoices()
         post({ id: msg.id, type: 'stored_done', voiceIds })
         break
       }
       case 'remove': {
-        await removeModel(msg.voiceId)
+        await removeCachedVoice(msg.voiceId)
         if (activeVoiceId === msg.voiceId) {
-          session = null
+          ortSession = null
+          modelConfig = null
           activeVoiceId = null
         }
-        const voiceIds = await storedModels().catch(() => [])
+        const voiceIds = await listCachedVoices()
         post({ id: msg.id, type: 'remove_done', voiceIds })
         break
       }

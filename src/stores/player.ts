@@ -34,7 +34,9 @@ export const usePlayerStore = defineStore('player', () => {
   const currentTimeSec = ref(0)
   const segmentDurationSec = ref(0)
 
-  const engine = ref<EngineType>('piper')
+  const isVsCodeHost =
+    typeof window !== 'undefined' && typeof window.acquireVsCodeApi === 'function'
+  const engine = ref<EngineType>(isVsCodeHost ? 'native' : 'piper')
   const nativeVoice = ref('')
   const nativeLang = ref('en-US')
   const piperVoice = ref(DEFAULT_AI_VOICE)
@@ -207,8 +209,14 @@ export const usePlayerStore = defineStore('player', () => {
     if (nativeSupported.value) {
       const voices = await nativeProvider.getVoices()
       nativeVoices.value = voices
-      if (!nativeVoice.value && voices[0]) {
-        nativeVoice.value = voices[0].id
+      if (!nativeVoice.value && voices.length > 0) {
+        const femaleHint = /\b(zira|aria|jenny|ava|emma|samantha|victoria|karen|moira|tessa|fiona|susan|hazel|libby|sonia|natasha|female|google uk english female|google us english)\b/i
+        const preferred =
+          voices.find((v) => v.lang.toLowerCase().startsWith('en') && femaleHint.test(v.name)) ??
+          voices.find((v) => femaleHint.test(v.name)) ??
+          voices.find((v) => v.lang.toLowerCase().startsWith('en')) ??
+          voices[0]!
+        nativeVoice.value = preferred.id
       }
     }
 
@@ -403,6 +411,10 @@ export const usePlayerStore = defineStore('player', () => {
     }
   }
 
+  function configurePiperRuntime(config: { wasmBaseUrl?: string; numThreads?: number }) {
+    piperProvider.configureRuntime(config)
+  }
+
   function dispose() {
     playbackEngine.dispose()
     nativeProvider.dispose()
@@ -469,6 +481,7 @@ export const usePlayerStore = defineStore('player', () => {
     removePronunciation,
     replacePronunciationList,
     previewPhrase,
+    configurePiperRuntime,
     dispose,
   }
 })

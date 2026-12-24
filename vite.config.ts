@@ -21,7 +21,7 @@ export default defineConfig({
     },
   },
   optimizeDeps: {
-    exclude: ['onnxruntime-web', '@mintplex-labs/piper-tts-web'],
+    exclude: ['onnxruntime-web'],
   },
   server: {
     headers: crossOriginIsolationHeaders,

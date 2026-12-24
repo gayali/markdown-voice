@@ -3,6 +3,7 @@ import { ref } from 'vue'
 import { Download, Plus, Trash2, Upload, Volume2 } from 'lucide-vue-next'
 import { useNotificationsStore } from '@/stores/notifications'
 import { usePlayerStore } from '@/stores/player'
+import { MAX_DICT_BYTES, MAX_DICT_ENTRIES, MAX_DICT_TERM_LENGTH } from '@/utils/security'
 
 const playerStore = usePlayerStore()
 const notifications = useNotificationsStore()
@@ -35,6 +36,12 @@ function handleImportDictionary(event: Event) {
   const file = input.files?.[0]
   if (!file) return
 
+  if (file.size > MAX_DICT_BYTES) {
+    notifications.error('Dictionary file is too large (max 256 KB).')
+    input.value = ''
+    return
+  }
+
   const reader = new FileReader()
   reader.onload = () => {
     try {
@@ -42,13 +49,20 @@ function handleImportDictionary(event: Event) {
       if (!Array.isArray(parsed)) {
         throw new Error('Dictionary JSON must be an array of { term, spokenAs } entries.')
       }
-      const valid = parsed.filter(
-        (item): item is { term: string; spokenAs: string } =>
-          typeof item === 'object' &&
-          item !== null &&
-          typeof (item as { term?: unknown }).term === 'string' &&
-          typeof (item as { spokenAs?: unknown }).spokenAs === 'string',
-      )
+      const valid = parsed
+        .filter(
+          (item): item is { term: string; spokenAs: string } =>
+            typeof item === 'object' &&
+            item !== null &&
+            typeof (item as { term?: unknown }).term === 'string' &&
+            typeof (item as { spokenAs?: unknown }).spokenAs === 'string',
+        )
+        .slice(0, MAX_DICT_ENTRIES)
+        .map((item) => ({
+          term: item.term.trim().slice(0, MAX_DICT_TERM_LENGTH),
+          spokenAs: item.spokenAs.trim().slice(0, MAX_DICT_TERM_LENGTH),
+        }))
+        .filter((item) => item.term.length > 0 && item.spokenAs.length > 0)
       playerStore.replacePronunciationList(valid)
       notifications.success(`Imported ${valid.length} entries.`)
     } catch (err) {

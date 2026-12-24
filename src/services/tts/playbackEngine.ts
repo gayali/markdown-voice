@@ -21,6 +21,9 @@ export interface PlaybackEngineHooks {
 const MAX_AUDIO_CACHE_ENTRIES = 12
 const LOOKAHEAD_COUNT = 2
 const MAX_SYNTH_RETRIES = 2
+// Minimal 1-sample silent WAV used to unlock HTMLAudioElement inside a user gesture
+const SILENT_WAV_DATA_URI =
+  'data:audio/wav;base64,UklGRigAAABXQVZFZm10IBIAAAABAAEARKwAAIhYAQACABAAAABkYXRhAgAAAAEA'
 
 export class PlaybackEngine {
   private provider: TTSProvider
@@ -46,6 +49,8 @@ export class PlaybackEngine {
   private inFlightCache = new Map<string, Promise<SynthesizedAudio>>()
 
   private activeAudio: HTMLAudioElement | null = null
+  private sharedAudio: HTMLAudioElement | null = null
+  private audioUnlocked = false
   private activeObjectUrl: string | null = null
   private pauseTimer: ReturnType<typeof setTimeout> | null = null
 
@@ -154,6 +159,33 @@ export class PlaybackEngine {
     return -1
   }
 
+  private getOrCreateAudioElement(): HTMLAudioElement {
+    if (!this.sharedAudio) {
+      this.sharedAudio = new Audio()
+    }
+    return this.sharedAudio
+  }
+
+  private unlockAudio() {
+    if (this.audioUnlocked || typeof Audio === 'undefined') return
+    const el = this.getOrCreateAudioElement()
+    const prevVolume = el.volume
+    el.muted = true
+    el.volume = 0
+    el.src = SILENT_WAV_DATA_URI
+    el.play()
+      .then(() => {
+        el.pause()
+        el.muted = false
+        el.volume = prevVolume
+        this.audioUnlocked = true
+      })
+      .catch(() => {
+        el.muted = false
+        el.volume = prevVolume
+      })
+  }
+
   async playSegment(index: number): Promise<void> {
     if (this.segments.length === 0) return
 
@@ -163,6 +195,12 @@ export class PlaybackEngine {
       this.setState('COMPLETED')
       this.hooks.onComplete?.()
       return
+    }
+
+    // Unlock the reusable audio element synchronously within the user's click gesture
+    // so playback still succeeds after async ONNX synthesis finishes.
+    if (this.provider.synthesize) {
+      this.unlockAudio()
     }
 
     this.cancelCurrentPlayback()
@@ -341,7 +379,9 @@ export class PlaybackEngine {
     // Clone buffer before Blob creation so cached ArrayBuffer stays reusable/transfer-safe
     const blob = new Blob([audio.buffer.slice(0)], { type: audio.mimeType })
     const url = URL.createObjectURL(blob)
-    const element = new Audio(url)
+    const element = this.getOrCreateAudioElement()
+    element.muted = false
+    element.src = url
     element.playbackRate = Math.min(2, Math.max(0.5, this.rate))
     element.volume = this.volume
 

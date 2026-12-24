@@ -1,3 +1,4 @@
+import piperWorkerUrl from './piper.worker?worker&url'
 import { PIPER_VOICE_CATALOG } from './modelCatalog'
 import type {
   ModelLoadProgress,
@@ -34,10 +35,20 @@ type WorkerIncoming =
 export class PiperSpeechProvider implements TTSProvider {
   readonly id = 'piper' as const
   private worker: Worker | null = null
+  private workerPromise: Promise<Worker> | null = null
+  private workerBlobUrl: string | null = null
   private nextRequestId = 1
   private pending = new Map<number, PendingRequest>()
   private cachedVoiceIds = new Set<string>()
   private initializedVoiceId: string | null = null
+  private runtimeConfig: { wasmBaseUrl?: string; numThreads?: number } = {}
+
+  configureRuntime(config: { wasmBaseUrl?: string; numThreads?: number }) {
+    this.runtimeConfig = { ...this.runtimeConfig, ...config }
+    if (this.worker) {
+      this.worker.postMessage({ id: 0, type: 'configure', config: this.runtimeConfig })
+    }
+  }
 
   isSupported(): boolean {
     return typeof Worker !== 'undefined' && typeof WebAssembly !== 'undefined'
@@ -58,17 +69,7 @@ export class PiperSpeechProvider implements TTSProvider {
     }
   }
 
-  private ensureWorker(): Worker {
-    if (this.worker) return this.worker
-
-    if (!this.isSupported()) {
-      throw new Error('AI Voice requires Web Worker and WebAssembly support.')
-    }
-
-    const worker = new Worker(new URL('./piper.worker.ts', import.meta.url), {
-      type: 'module',
-    })
-
+  private attachWorkerHandlers(worker: Worker) {
     worker.onmessage = (event: MessageEvent<WorkerIncoming>) => {
       const msg = event.data
       const entry = this.pending.get(msg.id)
@@ -117,17 +118,95 @@ export class PiperSpeechProvider implements TTSProvider {
       }
       this.pending.clear()
     }
-
-    this.worker = worker
-    return worker
   }
 
-  private send<T>(
+  private async ensureWorker(): Promise<Worker> {
+    if (this.worker) return this.worker
+    if (this.workerPromise) return this.workerPromise
+
+    if (!this.isSupported()) {
+      throw new Error('AI Voice requires Web Worker and WebAssembly support.')
+    }
+
+    const create = async (): Promise<Worker> => {
+      const workerUrl = new URL(piperWorkerUrl, import.meta.url)
+      let worker: Worker
+
+      // VS Code Webviews serve assets from a different origin (*.vscode-cdn.net) than
+      // vscode-webview://, so wrap cross-origin worker scripts in a same-origin Blob URL.
+      if (typeof window !== 'undefined' && workerUrl.origin !== window.location.origin) {
+        let res: Response
+        try {
+          res = await fetch(workerUrl.href)
+        } catch (err) {
+          throw new Error(
+            `Failed to fetch worker script (${workerUrl.href}): ${err instanceof Error ? err.message : String(err)}`,
+          )
+        }
+        if (!res.ok) {
+          throw new Error(`Failed to fetch worker script (${res.status}): ${workerUrl.href}`)
+        }
+        const source = await res.text()
+        const blobUrl = URL.createObjectURL(new Blob([source], { type: 'application/javascript' }))
+        this.workerBlobUrl = blobUrl
+        worker = new Worker(blobUrl, { type: 'module' })
+      } else {
+        worker = new Worker(workerUrl, { type: 'module' })
+      }
+
+      this.attachWorkerHandlers(worker)
+      this.worker = worker
+      if (this.runtimeConfig.wasmBaseUrl || this.runtimeConfig.numThreads) {
+        const configToSend: Record<string, unknown> = { ...this.runtimeConfig }
+        const transfers: Transferable[] = []
+
+        // In cross-origin contexts (VS Code Webviews), fetch WASM/data binaries on the
+        // main thread where *.vscode-cdn.net is allowed, then transfer into the Blob worker.
+        if (
+          typeof window !== 'undefined' &&
+          workerUrl.origin !== window.location.origin &&
+          this.runtimeConfig.wasmBaseUrl
+        ) {
+          const base = this.runtimeConfig.wasmBaseUrl.endsWith('/')
+            ? this.runtimeConfig.wasmBaseUrl
+            : `${this.runtimeConfig.wasmBaseUrl}/`
+          const [ortBuf, phWasmBuf, phDataBuf] = await Promise.all([
+            fetch(`${base}ort-wasm-simd.wasm`).then((r) => {
+              if (!r.ok) throw new Error(`Failed to load ort-wasm-simd.wasm (${r.status})`)
+              return r.arrayBuffer()
+            }),
+            fetch(`${base}piper_phonemize.wasm`).then((r) => {
+              if (!r.ok) throw new Error(`Failed to load piper_phonemize.wasm (${r.status})`)
+              return r.arrayBuffer()
+            }),
+            fetch(`${base}piper_phonemize.data`).then((r) => {
+              if (!r.ok) throw new Error(`Failed to load piper_phonemize.data (${r.status})`)
+              return r.arrayBuffer()
+            }),
+          ])
+          configToSend.ortWasmBinary = ortBuf
+          configToSend.phonemizeWasmBinary = phWasmBuf
+          configToSend.phonemizeDataBinary = phDataBuf
+          transfers.push(ortBuf, phWasmBuf, phDataBuf)
+        }
+
+        worker.postMessage({ id: 0, type: 'configure', config: configToSend }, transfers)
+      }
+      return worker
+    }
+
+    this.workerPromise = create().finally(() => {
+      this.workerPromise = null
+    })
+    return this.workerPromise
+  }
+
+  private async send<T>(
     payload: Record<string, unknown>,
     onProgress?: (progress: ModelLoadProgress) => void,
     signal?: AbortSignal,
   ): Promise<T> {
-    const worker = this.ensureWorker()
+    const worker = await this.ensureWorker()
     const id = this.nextRequestId++
 
     return new Promise<T>((resolve, reject) => {
@@ -249,6 +328,11 @@ export class PiperSpeechProvider implements TTSProvider {
     this.stop()
     this.worker?.terminate()
     this.worker = null
+    this.workerPromise = null
+    if (this.workerBlobUrl) {
+      URL.revokeObjectURL(this.workerBlobUrl)
+      this.workerBlobUrl = null
+    }
     this.initializedVoiceId = null
   }
 }

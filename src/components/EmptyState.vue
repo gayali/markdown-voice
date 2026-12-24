@@ -8,9 +8,16 @@ import {
   Upload,
 } from 'lucide-vue-next'
 import { useDocumentStore } from '@/stores/document'
+import { useNotificationsStore } from '@/stores/notifications'
 import { usePlayerStore } from '@/stores/player'
 import { useWorkspaceStore } from '@/stores/workspace'
 import type { SampleKey } from '@/types/workspace'
+import {
+  formatMegabytes,
+  MAX_MARKDOWN_BYTES,
+  utf8ByteLength,
+  WARN_MARKDOWN_BYTES,
+} from '@/utils/security'
 
 const emit = defineEmits<{
   importFile: []
@@ -19,6 +26,7 @@ const emit = defineEmits<{
 const documentStore = useDocumentStore()
 const workspaceStore = useWorkspaceStore()
 const playerStore = usePlayerStore()
+const notifications = useNotificationsStore()
 
 function selectSample(key: SampleKey) {
   documentStore.loadSample(key)
@@ -30,6 +38,18 @@ async function handlePasteMarkdown() {
     if (navigator.clipboard?.readText) {
       const text = await navigator.clipboard.readText()
       if (text.trim()) {
+        const bytes = utf8ByteLength(text)
+        if (bytes > MAX_MARKDOWN_BYTES) {
+          notifications.error(
+            `Pasted text is too large (${formatMegabytes(bytes)}). Maximum allowed size is ${formatMegabytes(MAX_MARKDOWN_BYTES)}.`,
+          )
+          return
+        }
+        if (bytes > WARN_MARKDOWN_BYTES) {
+          notifications.warning(
+            `Large document (${formatMegabytes(bytes)}). Editing or previewing may feel slower.`,
+          )
+        }
         documentStore.loadFile('pasted-markdown.md', text)
         playerStore.jumpToBlock(0)
         return

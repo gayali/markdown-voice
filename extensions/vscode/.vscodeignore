@@ -1,0 +1,7 @@
+src/**
+tsconfig.json
+vite.config.ts
+**/*.map
+media/wasm/ort-wasm-simd-threaded.wasm
+media/wasm/ort-wasm.wasm
+media/wasm/*.jsep.wasm

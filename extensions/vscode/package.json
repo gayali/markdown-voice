@@ -1,0 +1,74 @@
+{
+  "name": "markdown-voice",
+  "displayName": "Markdown Voice",
+  "description": "Read Markdown files and selections aloud from the VS Code sidebar using local AI voices or browser speech.",
+  "version": "1.0.0",
+  "publisher": "gayali",
+  "engines": {
+    "vscode": "^1.85.0"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/gayali/markdown-voice"
+  },
+  "categories": [
+    "Other"
+  ],
+  "activationEvents": [
+    "onView:markdownVoice.sidebar",
+    "onCommand:markdownVoice.open",
+    "onCommand:markdownVoice.readSelection"
+  ],
+  "main": "./dist/extension.js",
+  "contributes": {
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "markdownVoice",
+          "title": "Markdown Voice",
+          "icon": "resources/icon.svg"
+        }
+      ]
+    },
+    "views": {
+      "markdownVoice": [
+        {
+          "type": "webview",
+          "id": "markdownVoice.sidebar",
+          "name": "Markdown Voice"
+        }
+      ]
+    },
+    "commands": [
+      {
+        "command": "markdownVoice.open",
+        "title": "Markdown Voice: Read Current File",
+        "icon": "$(unmute)"
+      },
+      {
+        "command": "markdownVoice.readSelection",
+        "title": "Markdown Voice: Read Selection",
+        "icon": "$(play)"
+      }
+    ],
+    "menus": {
+      "editor/title": [
+        {
+          "command": "markdownVoice.open",
+          "when": "editorLangId == markdown",
+          "group": "navigation"
+        }
+      ],
+      "editor/context": [
+        {
+          "command": "markdownVoice.readSelection",
+          "when": "editorHasSelection",
+          "group": "navigation"
+        }
+      ]
+    }
+  },
+  "scripts": {
+    "compile": "tsc -p tsconfig.json"
+  }
+}

@@ -9,8 +9,10 @@ import ReadingModeBar from '@/components/ReadingModeBar.vue'
 import RightInspector from '@/components/RightInspector.vue'
 import ShortcutsModal from '@/components/ShortcutsModal.vue'
 import ToastContainer from '@/components/ToastContainer.vue'
+import VsCodeSidebar from '@/components/VsCodeSidebar.vue'
 import WorkspaceHeader from '@/components/WorkspaceHeader.vue'
 import { useFileImport } from '@/composables/useFileImport'
+import { useHostBridge } from '@/composables/useHostBridge'
 import { useKeyboardShortcuts } from '@/composables/useKeyboardShortcuts'
 import { useDocumentStore } from '@/stores/document'
 import { usePlayerStore } from '@/stores/player'
@@ -21,6 +23,7 @@ const workspaceStore = useWorkspaceStore()
 const playerStore = usePlayerStore()
 const { handleFileInputChange, readMarkdownFile } = useFileImport()
 
+useHostBridge()
 useKeyboardShortcuts()
 
 const fileInputRef = ref<HTMLInputElement | null>(null)
@@ -43,13 +46,18 @@ onMounted(async () => {
     if (playerStore.piperStatus === 'idle') {
       void playerStore.initPiperModel({ silent: true })
     }
-    void playerStore.prefetchAllPiperVoices()
+    // Skip downloading all ~250 MB of extra models in VS Code Webview so the active voice loads fast
+    if (!isVsCodeWebview) {
+      void playerStore.prefetchAllPiperVoices()
+    }
   }
 })
 
 onUnmounted(() => {
   playerStore.dispose()
 })
+
+const isVsCodeWebview = typeof window !== 'undefined' && typeof window.acquireVsCodeApi === 'function'
 
 const showEditorPane = computed(
   () =>
@@ -70,7 +78,9 @@ const isSplitMode = computed(
 </script>
 
 <template>
+  <VsCodeSidebar v-if="isVsCodeWebview" />
   <div
+    v-else
     class="h-screen overflow-hidden flex flex-col bg-light-background dark:bg-dark-background"
     @dragover.prevent
     @drop.prevent="handleWorkspaceDrop"
